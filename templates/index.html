@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Crypto Price Monitor</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .chart-container { width: 800px; height: 400px; margin-bottom: 30px; }
+    </style>
+</head>
+<body>
+    <h1>Мониторинг цен криптовалют (обновление каждые 10 сек)</h1>
+    <div class="chart-container">
+        <canvas id="priceChart"></canvas>
+    </div>
+
+    <script>
+        // Инициализация графика
+        const ctx = document.getElementById('priceChart').getContext('2d');
+        const chart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],           // временные метки (форматированные)
+                datasets: [
+                    {
+                        label: 'Bitcoin (USD)',
+                        data: [],
+                        borderColor: 'orange',
+                        tension: 0.1,
+                        yAxisID: 'y'
+                    },
+                    {
+                        label: 'Ethereum (USD)',
+                        data: [],
+                        borderColor: 'blue',
+                        tension: 0.1,
+                        yAxisID: 'y'
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    x: { title: { display: true, text: 'Время' } },
+                    y: { title: { display: true, text: 'Цена (USD)' } }
+                }
+            }
+        });
+
+        // Функция добавления новой точки на график
+        function addPoint(timestamp, btc, eth) {
+            const timeStr = new Date(timestamp).toLocaleTimeString();
+            chart.data.labels.push(timeStr);
+            chart.data.datasets[0].data.push(btc);
+            chart.data.datasets[1].data.push(eth);
+
+            // Оставляем только последние 20 точек для наглядности
+            if (chart.data.labels.length > 20) {
+                chart.data.labels.shift();
+                chart.data.datasets[0].data.shift();
+                chart.data.datasets[1].data.shift();
+            }
+            chart.update();
+        }
+
+        // Подключение по WebSocket
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${protocol}//${window.location.host}/ws`;
+        const ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+            console.log('WebSocket соединение установлено');
+        };
+
+        ws.onmessage = (event) => {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'history') {
+                // Загружаем историю
+                msg.data.forEach(item => {
+                    addPoint(item.timestamp, item.btc, item.eth);
+                });
+            } else {
+                // Это одиночное обновление (просто объект с timestamp, btc, eth)
+                addPoint(msg.timestamp, msg.btc, msg.eth);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket ошибка:', error);
+        };
+
+        ws.onclose = () => {
+            console.log('WebSocket соединение закрыто');
+        };
+    </script>
+</body>
+</html>
