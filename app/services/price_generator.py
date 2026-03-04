@@ -1,29 +1,35 @@
-import json
 import random
 import time
 from app.core.redis_client import get_redis
 from app.core.config import settings
-# Импортируем active_connections внутри функции, чтобы избежать циклического импорта
+from app.services.pubsub_manager import pubsub_manager
 
 async def generate_prices():
+    print("🔄 Генерация новых цен...")
     redis = await get_redis()
-    btc_price = round(random.uniform(30000, 50000), 2)
-    eth_price = round(random.uniform(2000, 3500), 2)
+    
+    coins = {
+        "btc": round(random.uniform(30000, 50000), 2),
+        "eth": round(random.uniform(2000, 3500), 2),
+        "sol": round(random.uniform(80, 150), 2),
+        "ada": round(random.uniform(0.3, 0.8), 4),
+        "doge": round(random.uniform(0.1, 0.3), 4)
+    }
+    
     timestamp = int(time.time() * 1000)
-
-    await redis.hset(settings.CURRENT_PRICES_KEY, mapping={"btc": btc_price, "eth": eth_price})
+    
+    for coin, price in coins.items():
+        await redis.hset(settings.CURRENT_PRICES_KEY, coin, price)
+    
+    stream_data = {"timestamp": timestamp}
+    stream_data.update(coins)
     await redis.xadd(
         settings.PRICE_STREAM_KEY,
-        {"timestamp": timestamp, "btc": btc_price, "eth": eth_price},
+        stream_data,
         maxlen=settings.MAX_STREAM_LEN
     )
-
-    message = json.dumps({"timestamp": timestamp, "btc": btc_price, "eth": eth_price})
-
-    # Рассылка активным соединениям
-    from app.api.dependencies import active_connections
-    for connection in active_connections.copy():
-        try:
-            await connection.send_text(message)
-        except Exception:
-            active_connections.discard(connection)
+    
+    await pubsub_manager.publish_price({
+        "timestamp": timestamp,
+        **coins
+    })

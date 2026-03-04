@@ -1,23 +1,21 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from app.core.redis_client import get_redis
 from app.core.config import settings
-from app.api.dependencies import active_connections
-import asyncio
+from app.services.pubsub_manager import pubsub_manager
 
 router = APIRouter()
 
 
-@router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    print("🔌 Новое WebSocket подключение")
-    await websocket.accept()
+@router.websocket("/ws/{coin}")
+async def websocket_endpoint(websocket: WebSocket, coin: str = "all"):
+    print(f"🔌 Новое WebSocket подключение для монеты: {coin}")
+    await pubsub_manager.connect(websocket)
     print("✅ Подключение принято")
-    active_connections.add(websocket)
+
+    redis = await get_redis()
+    print("📦 Redis клиент получен")
 
     try:
-        redis = await get_redis()
-        print("📦 Redis клиент получен")
-
         # Получаем историю
         history = await redis.xrevrange(
             settings.PRICE_STREAM_KEY, count=settings.MAX_STREAM_LEN
@@ -26,25 +24,31 @@ async def websocket_endpoint(websocket: WebSocket):
 
         prices = []
         for _, data in reversed(history):
-            prices.append(
-                {
-                    "timestamp": int(data["timestamp"]),
-                    "btc": float(data["btc"]),
-                    "eth": float(data["eth"]),
-                }
-            )
+            point = {"timestamp": int(data["timestamp"])}
+            if coin == "all":
+                for key, value in data.items():
+                    if key != "timestamp":
+                        point[key] = float(value)
+            else:
+                point[coin] = float(data.get(coin, 0))
+            prices.append(point)
 
-        # Отправляем историю
+        print(f"📤 Отправка истории клиенту, точек: {len(prices)}")
         await websocket.send_json({"type": "history", "data": prices})
-        print("📤 История отправлена клиенту")
+        print("✅ История отправлена")
 
-        # Ждём сообщения от клиента (чтобы держать соединение открытым)
-
+        # Держим соединение открытым
         while True:
-            await asyncio.sleep(1)  # просто держим соединение открытым
+            print("⏳ Ожидание сообщения от клиента...")
+            message = await websocket.receive_text()
+            print(f"💬 Получено сообщение: {message}")
+
     except WebSocketDisconnect:
         print("🔴 Клиент отключился (WebSocketDisconnect)")
-        active_connections.discard(websocket)
+        pubsub_manager.disconnect(websocket)
     except Exception as e:
         print(f"🔥 Ошибка в WebSocket: {e}")
-        active_connections.discard(websocket)
+        import traceback
+
+        traceback.print_exc()
+        pubsub_manager.disconnect(websocket)
